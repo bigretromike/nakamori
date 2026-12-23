@@ -67,12 +67,15 @@ def get_player_info():
         # {'id': 1, 'jsonrpc': '2.0', 'result': {'currentaudiostream': {'bitrate': 0, 'channels': 2, 'codec': 'aac', 'index': 0, 'isdefault': True, 'isimpaired': False, 'isoriginal': False, 'language': 'eng', 'name': 'English - AAC-LC stereo', 'samplerate': 0}, 'currentsubtitle': {'index': 1, 'isdefault': True, 'isforced': False, 'isimpaired': False, 'language': 'eng', 'name': 'Dialogue'}, 'speed': 1, 'subtitleenabled': True}}
         _data = json.loads(xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0","method": "Player.GetProperties","params":{"playerid": 1,"properties": ["currentsubtitle", "currentaudiostream", "speed", "subtitleenabled"]},"id": 1})))
         _ai = _data['result']['currentaudiostream']['index']  # 0
-        _si = _data['result']['currentsubtitle']['index']  # 1
+        _si = _data['result']['currentsubtitle'].get('index')  # 1, None if file has no subtitles
         _se = _data['result']['subtitleenabled']  # True
+        if _si is None:
+            # nothing to choose from, so this is not a user decision
+            _se = None
         _s = _data['result']['speed']  # 1
         debug(str(_data))
-        # if file is not playing speed = 0, we dont need that
-        if _s == 0:
+        # if file is not playing speed = 0, rewinding is negative, we dont need that
+        if _s <= 0:
             _s = 1
         return (_ai, _se, _si, _s)
     except Exception as e:
@@ -92,7 +95,9 @@ def get_user_settings(series_id: int, text: str = ""):
         debug('USER_DB_DATA = ' + str(_data) + ' ' + text)
         if _data is not None:
             _a, _si, _s = _data
-            if _si == -1:
+            if _si is None:
+                _se = None
+            elif int(_si) == -1:  # column is TEXT
                 _se = False
             return (_a, _se, _si, _s)
     except Exception as E:
@@ -118,10 +123,7 @@ def set_user_settings(series_id: int, audio: str, is_sub: bool, sub: str, speed:
                 audio = old_settings[0]
             if sub is None:
                 is_sub = old_settings[1]
-                if is_sub == False:
-                    sub = -1
-                else:
-                    sub = old_settings[2]
+                sub = old_settings[2]
             db_cursor.execute('UPDATE player set audio = ?, sub = ?, speed = ?, updated = ? where series = ?', (audio, sub, speed, date, series_id))
             debug(f'USER_SETTINGS SAVED: id={series_id}, a={audio}, se={is_sub}, si={sub}, s={speed} ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~')
         db_connection.commit()
@@ -685,7 +687,8 @@ class Player(xbmc.Player):
         self.scrobble = scrobble
 
     def update_user_setting(self):
-        if self.user_setting_loaded:
+        # without series (s_id = 0) unrelated files would share the settings
+        if self.user_setting_loaded and int(self.s_id) != 0:
             try:
                 if not self.isExternalPlayer() and self.isPlayingVideo():
                     _s = get_player_info()
@@ -700,7 +703,7 @@ class Player(xbmc.Player):
             except Exception as e:
                 debug('issue in update_user_setting(): ' + str(e))
         else:
-            debug('update_user_setting() not triggered because not self.user_setting_loaded')
+            debug('update_user_setting() not triggered because not self.user_setting_loaded or no series')
             
     def pass_user_setting_to_player(self, audio, is_sub, sub, speed):
         try:
@@ -719,7 +722,9 @@ class Player(xbmc.Player):
             # _a2 = xbmc.executeJSONRPC(json.dumps({"jsonrpc":"2.0","id":1,"method":"Player.SetAudioStream","params":{"playerid": 1, "stream": int(audio)}}))
             self.setAudioStream(int(audio))
             debug(f'user_setting: SetSubtitle {sub}')
-            if str(is_sub).lower() == "true":
+            if is_sub is None:
+                debug('subs unknown, keep what kodi selected')
+            elif str(is_sub).lower() == "true":
                 # enabling subtitles via JSON-RPC add 10second delay before they are shown, to fix it you have to Seek, which is not fun for multi episode night
                 #_a3 = xbmc.executeJSONRPC(json.dumps({"jsonrpc":"2.0","id":1,"method":"Player.SetSubtitle","params":{"playerid": 1, "subtitle": int(sub), "enable": True}}))
                 debug('enable subs')
@@ -756,6 +761,7 @@ class Player(xbmc.Player):
             self.user_setting_loaded = True
         else:
             # if missing use default ones
+            self.user_setting_loaded = True
             self.update_user_setting()
 
         # isExternalPlayer() ONLY works when isPlaying(), other than that it throw 0 always
